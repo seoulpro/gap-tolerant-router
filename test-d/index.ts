@@ -24,6 +24,7 @@ const input: RouterInput<Metadata> = {
     from: "a",
     to: "b",
     coordinates: [[0, 0], [10, 0]],
+    layer: 1,
     metadata: { name: "main" },
   }],
   options: {
@@ -45,9 +46,9 @@ void limits;
 const router = new GapRouter(input);
 const equivalent = createRouter(input);
 const result: RouteResult<Metadata> = router.route(
-  { x: 1, y: 0 },
+  { x: 1, y: 0, layer: 1 },
   { x: 9, y: 0 },
-  { maxSnapDistance: 1 },
+  { maxSnapDistance: 1, preference: "shortest", preferMapped: true },
 );
 equivalent.route({ x: 1, y: 0 }, { x: 9, y: 0 });
 
@@ -55,8 +56,11 @@ if (result.ok) {
   result.coordinates[0][0] = result.coordinates[0][0];
   const name: string | undefined = result.legs[0]?.metadata?.name;
   void name;
+  const access: number = result.distanceBreakdown.access;
+  void access;
   buildInstructions(result.legs, {
     minimumEventSpacing: 5,
+    turnsAtJunctionsOnly: true,
     turnThresholdDegrees: 20,
   });
 } else {

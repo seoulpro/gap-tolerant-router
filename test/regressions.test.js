@@ -34,6 +34,7 @@ test("returns a zero-length route when start and goal are identical", () => {
       legs: [],
       distance: 0,
       cost: 0,
+      distanceBreakdown: { network: 0, access: 0, unmapped: 0 },
       snapDistance: { start: 0, goal: 0 },
       diagnostics: {
         mergedNodes: 0,
@@ -743,4 +744,66 @@ test("does not add duplicate gaps into the same connected component", () => {
   );
   assert.equal(result.ok, true);
   assert.equal(result.diagnostics.gapConnectors, 1);
+});
+
+test("separate layers block merging, nearby repairs and fallback bridges, including at projections", () => {
+  for (const separation of [0, 2, 9]) {
+    for (const layer of [0, 1]) {
+      const router = new GapRouter({
+        nodes: [
+          { id: 1, x: 0, y: 0 }, { id: 2, x: 10, y: 0 },
+          { id: 3, x: 10 + separation, y: 0 }, { id: 4, x: 30, y: 0 },
+        ],
+        segments: [
+          segment("left", 1, 2, [[0, 0], [10, 0]]),
+          segment("right", 3, 4, [[10 + separation, 0], [30, 0]], { layer }),
+        ],
+        options: { maxGapDistance: 4, maxFallbackBridges: 1 },
+      });
+      const route = router.route({ x: 4, y: 0 }, { x: 25, y: 0 }, {
+        maxSnapDistance: 0, preference: "shortest", preferMapped: true,
+      });
+      assert.equal(route.ok, layer === 0);
+      if (route.ok) assert.equal(route.distanceBreakdown.unmapped, separation);
+    }
+  }
+});
+
+test("filters dead-end projections by layer and keeps explicitly shared junctions", () => {
+  for (const layer of [-1, 0]) {
+    const router = new GapRouter({
+      nodes: [{ id: 1, x: 0, y: 0 }, { id: 2, x: 100, y: 0 },
+        { id: 3, x: 50, y: 2 }, { id: 4, x: 50, y: 20 }, { id: 5, x: 100, y: 30 }],
+      segments: [segment("base", 1, 2, [[0, 0], [100, 0]]),
+        segment("stem", 3, 4, [[50, 2], [50, 20]], { layer }),
+        segment("ramp", 2, 5, [[100, 0], [100, 30]], { layer: 2 })],
+      options: { maxGapDistance: 4 },
+    });
+    const query = { maxSnapDistance: 0, preferMapped: true };
+    assert.equal(router.route({ x: 50, y: 20 }, { x: 1, y: 0 }, query).ok, layer === 0);
+    assert.equal(router.route({ x: 0, y: 0, layer: 0 }, { x: 100, y: 30, layer: 2 }, query).ok, true);
+  }
+});
+
+test("distinguishes coincident locations on stacked lines and shares one-way interior projections", () => {
+  const input = {
+    nodes: [{ id: 1, x: 0, y: 0 }, { id: 2, x: 1200, y: 0 },
+      { id: 3, x: 0, y: 0 }, { id: 4, x: 1200, y: 0 }],
+    segments: [
+      segment("bottom", 1, 2, [[0, 0], [1200, 0]], { oneWay: true }),
+      segment("top", 3, 4, [[0, 0], [1200, 0]], { layer: 1 }),
+    ],
+  };
+  const router = new GapRouter(input);
+  const start = { x: 450, y: 0, layer: 0 };
+  assert.deepEqual(router.route(start, { ...start, layer: 1 }), { ok: false, reason: "no-route" });
+  assert.deepEqual(router.route(start, { ...start, layer: 2 }), { ok: false, reason: "goal-not-near-network" });
+  const same = router.route(start, { ...start, y: 1 }, { maxSnapDistance: 1 });
+  assert.deepEqual(same.distanceBreakdown, { network: 0, access: 1, unmapped: 0 });
+  const forward = router.route(start, { ...start, x: 550 }, { maxSnapDistance: 0 });
+  assert.deepEqual(forward.distanceBreakdown, { network: 100, access: 0, unmapped: 0 });
+  assert.equal(router.route({ ...start, x: 550 }, start).ok, false);
+  assert.throws(() => router.route({ ...start, layer: null }, start), /layer/);
+  input.segments[0].layer = 0.5;
+  assert.throws(() => new GapRouter(input), /layer/);
 });

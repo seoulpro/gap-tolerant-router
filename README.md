@@ -147,9 +147,16 @@ Segments use:
   length?: number;   // logical length; defaults to measured geometry length
   speed?: number;    // defaults to the gapSpeed option
   oneWay?: boolean;  // defaults to false
+  layer?: number;    // safe integer, defaults to 0
   metadata?: unknown;
 }
 ```
+
+Use a segment's `layer` to distinguish overlapping lines such as a bridge
+and a surface road. Give them distinct node IDs where they pass without
+meeting. A shared node ID explicitly connects its incident layers. Endpoint
+merging requires identical sets of incident layers. Gap connectors, dead-end
+projections and fallback bridges require a layer in common.
 
 Constructor options and their defaults:
 
@@ -187,9 +194,17 @@ Per-call `route` options:
 | Option | Default | Effect |
 | --- | ---: | --- |
 | `maxSnapDistance` | `maxGapDistance * 2` | Maximum distance from a query point to the nearest line |
+| `preference` | `"fastest"` | Minimize travel cost including connector penalties, or choose `"shortest"` to minimize logical length including connectors |
+| `preferMapped` | `false` | Try paths using only network segments and endpoint access before allowing inferred connectors |
 | `anchorCandidateCount` | `3` | Maximum candidate lines a query point may attach to |
 | `maxFallbackBridges` | constructor value | Overrides the constructor option for this search |
 | `maxFallbackBridgeDistance` | constructor value | Overrides the constructor option for this search |
+
+Each query endpoint accepts an optional `layer`. For example, use
+`router.route({ x: 20, y: 5, layer: 1 }, { x: 80, y: 9, layer: 0 }, { preference: "shortest", preferMapped: true })`
+to select the levels at both ends. Without a layer, snapping considers all
+nearby lines. Both passes of a mapped-first query share its search budget.
+The returned `cost` always includes the configured speeds and connector penalties.
 
 ## Result shape
 
@@ -212,6 +227,7 @@ type RouteResult =
       }>;
       distance: number;
       cost: number;
+      distanceBreakdown: { network: number; access: number; unmapped: number };
       snapDistance: { start: number; goal: number };
       diagnostics: {
         mergedNodes: number;
@@ -235,6 +251,12 @@ at `goal`. Each `gap` leg carries a `reason` drawn from `anchor-snap`,
 and `goal` are identical and the point is near the network, the result is a
 successful zero-length route with no legs.
 
+Use `distanceBreakdown.network` for travel on mapped segments, `access` for
+the selected start and goal connectors, and `unmapped` for inferred links
+within the itinerary. All three use the same unit as `distance`.
+`snapDistance` reports the nearest candidate at each endpoint. The selected
+path may use a more distant candidate.
+
 Failure reasons:
 
 - `start-not-near-network` — no segment lies within `maxSnapDistance` of the
@@ -254,6 +276,10 @@ adapters. `createRouter(input)` is equivalent to `new GapRouter(input)`.
 events rather than localized text; each event carries a `kind`, an optional
 `modifier`, a passed-through `reason` and `metadata`, an `at` point, and the
 `distance` and `cost` of travel from that event until the next event.
+
+Set `turnsAtJunctionsOnly: true` to announce turns between network segments.
+Bends within a segment stay in one instruction. Across a short, unannounced
+connector the turn is measured between the incoming and outgoing segments.
 
 Its defaults are 25° for a turn, 45° as the largest slight turn, 120° as the
 smallest sharp turn, 160° as the smallest U-turn, 12 distance units before a gap

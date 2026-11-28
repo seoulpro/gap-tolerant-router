@@ -413,3 +413,43 @@ test("keeps generated anchor ids separate from caller node ids", () => {
   assert.deepEqual(result.coordinates[0], [1, 1]);
   assert.deepEqual(result.coordinates.at(-1), [9, -1]);
 });
+
+test("chooses between travel cost and logical distance for each query", () => {
+  const router = new GapRouter({
+    nodes: [{ id: 1, x: 0, y: 0 }, { id: 2, x: 100, y: 0 }],
+    segments: [
+      segment("slow", 1, 2, [[0, 0], [100, 0]], { length: 80, speed: 2 }),
+      segment("fast", 1, 2, [[0, 0], [50, 40], [100, 0]], { length: 120, speed: 12 }),
+    ],
+  });
+  for (const [preference, distance, cost] of [["shortest", 80, 40], ["fastest", 120, 10]]) {
+    const result = router.route({ x: 0, y: 0 }, { x: 100, y: 0 }, { maxSnapDistance: 0, preference });
+    assert.equal(result.distance, distance);
+    assert.equal(result.cost, cost);
+    assert.deepEqual(result.distanceBreakdown, { network: distance, access: 0, unmapped: 0 });
+  }
+  assert.throws(() => router.route({ x: 0, y: 0 }, { x: 1, y: 0 }, { preference: "quick" }), /preference/);
+});
+
+test("prefers a mapped detour and reports the selected access and repair distances", () => {
+  const router = new GapRouter({
+    nodes: [{ id: 1, x: 0, y: -50 }, { id: 2, x: 100, y: 0 },
+      { id: 3, x: 1, y: 2 }, { id: 4, x: 98, y: 2 }],
+    segments: [
+      segment("detour", 1, 2, [[0, -50], [0, 100], [100, 100], [100, 0]]),
+      segment("shortcut", 3, 4, [[1, 2], [98, 2]]),
+    ],
+    options: { maxGapDistance: 4 },
+  });
+  const start = { x: 0.5, y: 2 };
+  const goal = { x: 100, y: 0 };
+  // The two lines both pass near the start, but only the detour reaches the goal.
+  const query = { preference: "shortest", maxSnapDistance: 10 };
+  const mapped = router.route(start, goal, { ...query, preferMapped: true });
+  const mixed = router.route(start, goal, query);
+  assert.equal(mapped.distanceBreakdown.unmapped, 0);
+  assert.ok(mapped.distance > mixed.distance);
+  assert.ok(mixed.distanceBreakdown.unmapped > 0);
+  assert.equal(mixed.distanceBreakdown.access, 0.5);
+  assert.throws(() => router.route(start, goal, { preferMapped: 1 }), /preferMapped/);
+});
