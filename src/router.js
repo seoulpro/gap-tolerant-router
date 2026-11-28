@@ -18,6 +18,8 @@ const MAX_SAMPLES_PER_SEGMENT = 1_000_000;
 const OPTION_NAMES = new Set(Object.keys(DEFAULTS));
 const ROUTE_OPTION_NAMES = new Set([
   "anchorCandidateCount",
+  "preference",
+  "preferMapped",
   "maxFallbackBridgeDistance",
   "maxFallbackBridges",
   "maxSnapDistance",
@@ -73,6 +75,12 @@ const finitePoint = (point, label) => {
     throw new TypeError(`${label} must have finite numeric x and y coordinates`);
   }
   return { x: point.x, y: point.y };
+};
+
+const validateLayer = (layer) => {
+  if (layer !== undefined && !Number.isSafeInteger(layer)) {
+    throw new TypeError("layer must be a safe integer");
+  }
 };
 
 const compareIds = (a, b) => {
@@ -592,6 +600,7 @@ const normalizeSegments = (
     if (segment.oneWay !== undefined && typeof segment.oneWay !== "boolean") {
       throw new TypeError("segment oneWay must be a boolean");
     }
+    validateLayer(segment.layer);
     const cost = finiteTravelCost(
       length,
       speed,
@@ -599,6 +608,7 @@ const normalizeSegments = (
     );
     return {
       ...segment,
+      layer: segment.layer ?? 0,
       coordinates,
       geometryLength: measuredLength,
       length,
@@ -749,7 +759,7 @@ export class GapRouter {
   }
 
   #mergeNodes() {
-    const used = new Set();
+    const incidentLayers = new Map();
     const directlyConnected = new Map();
     const rememberConnection = (from, to) => {
       if (!directlyConnected.has(from)) {
@@ -758,14 +768,16 @@ export class GapRouter {
       directlyConnected.get(from).add(to);
     };
     for (const segment of this.#segments) {
-      used.add(segment.from);
-      used.add(segment.to);
+      for (const id of [segment.from, segment.to]) {
+        if (!incidentLayers.has(id)) incidentLayers.set(id, new Set());
+        incidentLayers.get(id).add(segment.layer);
+      }
       if (segment.from !== segment.to) {
         rememberConnection(segment.from, segment.to);
         rememberConnection(segment.to, segment.from);
       }
     }
-    const orderedIds = [...used].sort((a, b) => {
+    const orderedIds = [...incidentLayers.keys()].sort((a, b) => {
       const aPoint = this.#rawNodes.get(a);
       const bPoint = this.#rawNodes.get(b);
       return aPoint.x - bPoint.x
@@ -779,6 +791,7 @@ export class GapRouter {
     for (const id of orderedIds) {
       const point = this.#rawNodes.get(id);
       if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+      const layers = incidentLayers.get(id);
       let canonical = null;
       let nearest = Infinity;
       grid.forEachWithin(
@@ -786,6 +799,8 @@ export class GapRouter {
         point.y,
         this.#options.mergeTolerance,
         (candidate, candidateDistance) => {
+          const otherLayers = incidentLayers.get(candidate);
+          if (layers.size !== otherLayers.size || !layers.isSubsetOf(otherLayers)) return;
           let wouldCollapseSegment = false;
           for (const member of clusterMembers.get(candidate)) {
             this.#countCandidateEvaluation();
@@ -815,7 +830,7 @@ export class GapRouter {
         this.#stats.mergedNodes += 1;
       } else {
         this.#canonicalOf.set(id, id);
-        this.#nodePositions.set(id, point);
+        this.#nodePositions.set(id, { ...point, layers });
         clusterMembers.set(id, new Set([id]));
         grid.insert(point.x, point.y, id);
       }
@@ -943,6 +958,10 @@ export class GapRouter {
     };
   }
 
+  #shareLayer(a, b) {
+    return !this.#nodePositions.get(a).layers.isDisjointFrom(this.#nodePositions.get(b).layers);
+  }
+
   #connectNearbyComponents() {
     const nodeIds = [...this.#nodePositions.keys()].sort(compareIds);
     this.#nodeGrid = new PointGrid(
@@ -971,7 +990,7 @@ export class GapRouter {
         point.y,
         this.#options.maxGapDistance,
         (other, candidateDistance) => {
-          if (other !== id && this.#components.find(other) !== root) {
+          if (other !== id && this.#components.find(other) !== root && this.#shareLayer(id, other)) {
             candidates.push({ id: other, distance: candidateDistance });
           }
         },
@@ -1022,7 +1041,7 @@ export class GapRouter {
         point.y,
         this.#options.maxGapDistance,
         (other, candidateDistance) => {
-          if (other !== id && this.#components.find(other) !== root) {
+          if (other !== id && this.#components.find(other) !== root && this.#shareLayer(id, other)) {
             nearestForeignNode = Math.min(
               nearestForeignNode,
               candidateDistance,
@@ -1043,7 +1062,7 @@ export class GapRouter {
           const segmentRoot = this.#components.find(
             this.#canonicalOf.get(segment.from),
           );
-          if (segmentRoot === root) return;
+          if (segmentRoot === root || !point.layers.has(segment.layer)) return;
           const projection = projectPointToLine(point, segment.coordinates);
           if (
             !projection
@@ -1104,7 +1123,7 @@ export class GapRouter {
     }
 
     const nodeId = this.#nextVirtualId();
-    const point = { x: projection.x, y: projection.y };
+    const point = { x: projection.x, y: projection.y, layers: new Set([segment.layer]) };
     this.#nodePositions.set(nodeId, point);
     const oneWay = segment.oneWay && this.#options.respectOneWay;
     const beforeGeometryLength = projection.distanceAlong;
@@ -1231,7 +1250,13 @@ export class GapRouter {
           ? axisOrder
           : -axisOrder;
       }
-      if (locationOrder === 0) continue;
+      if (locationOrder === 0) {
+        // Both anchors occupy the same position along this directed segment.
+        const link = partial([[point.x, point.y], [point.x, point.y]], 0);
+        this.#addEdge(sibling.nodeId, nodeId, link);
+        this.#addEdge(nodeId, sibling.nodeId, link);
+        continue;
+      }
       let coordinates = sliceLineByDistance(
         segment.coordinates,
         sibling.distanceAlong,
@@ -1302,6 +1327,7 @@ export class GapRouter {
       point.y,
       maxDistance + this.#options.segmentSampleStep,
       (segment) => {
+        if (point.layer !== undefined && point.layer !== segment.layer) return;
         if (seen.has(segment.id)) return;
         seen.add(segment.id);
         const projection = projectPointToLine(point, segment.coordinates);
@@ -1354,7 +1380,7 @@ export class GapRouter {
     return attached > 0 ? { nodeId, distance: bestDistance } : null;
   }
 
-  #minimumCostPerDistance() {
+  #minimumWeightPerDistance(weight) {
     let minimum = Infinity;
     for (const [from, edges] of this.#adjacency) {
       const fromPoint = this.#nodePositions.get(from);
@@ -1364,22 +1390,22 @@ export class GapRouter {
         if (!toPoint) continue;
         const spatialDistance = distance(fromPoint, toPoint);
         if (spatialDistance <= 0) continue;
-        minimum = Math.min(minimum, edge.cost / spatialDistance);
+        minimum = Math.min(minimum, edge[weight] / spatialDistance);
       }
     }
     return Number.isFinite(minimum) && minimum >= 0 ? minimum : 0;
   }
 
-  #search(startId, goalId) {
+  #search(startId, goalId, weight, mappedOnly) {
     const goal = this.#nodePositions.get(goalId);
     // Custom logical lengths can be shorter than geometric lengths, and gap
     // cost factors can be below one. Deriving the lower bound from the actual
     // query graph keeps the A* heuristic admissible for every valid option.
-    const minimumCostPerDistance = this.#minimumCostPerDistance();
+    const minimumWeight = this.#minimumWeightPerDistance(weight);
     const heuristic = (nodeId) => {
       const point = this.#nodePositions.get(nodeId);
       if (!point || !goal) return 0;
-      const estimate = distance(point, goal) * minimumCostPerDistance;
+      const estimate = distance(point, goal) * minimumWeight;
       return Number.isFinite(estimate) ? estimate : 0;
     };
     const scores = new Map([[startId, 0]]);
@@ -1400,7 +1426,8 @@ export class GapRouter {
         of this.#adjacency.get(current.nodeId) ?? []
       ) {
         if (visited.has(to)) continue;
-        const candidate = currentScore + edge.cost;
+        if (mappedOnly && edge.kind === "gap" && edge.reason !== "anchor-snap") continue;
+        const candidate = currentScore + edge[weight];
         if (!Number.isFinite(candidate)) {
           throw new TypeError("route cost must remain finite");
         }
@@ -1418,7 +1445,7 @@ export class GapRouter {
     return { scores, previous, reached: visited.has(goalId) };
   }
 
-  #reverseReachable(goalId) {
+  #reverseReachable(goalId, weight) {
     const reverse = new Map();
     for (const [from, edges] of this.#adjacency) {
       for (const { to, edge } of edges) {
@@ -1434,7 +1461,7 @@ export class GapRouter {
       if (current.key !== scores.get(current.nodeId)) continue;
       this.#countSearchExpansion();
       for (const { to, edge } of reverse.get(current.nodeId) ?? []) {
-        const candidate = current.key + edge.cost;
+        const candidate = current.key + edge[weight];
         if (!Number.isFinite(candidate)) {
           throw new TypeError("route cost must remain finite");
         }
@@ -1462,6 +1489,7 @@ export class GapRouter {
       this.#countFallbackPairEvaluation();
       if (forward.has(to)) return;
       if (!networkNodes.has(from) || !networkNodes.has(to)) return;
+      if (!this.#shareLayer(from, to)) return;
       if (
         this.#components.find(from)
         === this.#components.find(to)
@@ -1569,6 +1597,16 @@ export class GapRouter {
     }
     const startPoint = finitePoint(start, "start");
     const goalPoint = finitePoint(goal, "goal");
+    validateLayer(start.layer);
+    validateLayer(goal.layer);
+    startPoint.layer = start.layer;
+    goalPoint.layer = goal.layer;
+    const { preference = "fastest", preferMapped = false } = options;
+    if (preference !== "fastest" && preference !== "shortest") {
+      throw new TypeError("preference must be fastest or shortest");
+    }
+    if (typeof preferMapped !== "boolean") throw new TypeError("preferMapped must be a boolean");
+    const weight = preference === "shortest" ? "length" : "cost";
     const maxSnapDistance = options.maxSnapDistance
       ?? Math.min(Number.MAX_VALUE, this.#options.maxGapDistance * 2);
     const anchorCandidateCount = options.anchorCandidateCount ?? 3;
@@ -1616,12 +1654,13 @@ export class GapRouter {
       if (!startAnchor) {
         return { ok: false, reason: "start-not-near-network" };
       }
-      if (startPoint.x === goalPoint.x && startPoint.y === goalPoint.y) {
+      if (startPoint.x === goalPoint.x && startPoint.y === goalPoint.y && start.layer === goal.layer) {
         return {
           ok: true,
           coordinates: [[startPoint.x, startPoint.y]],
           legs: [],
           distance: 0,
+          distanceBreakdown: { network: 0, access: 0, unmapped: 0 },
           cost: 0,
           snapDistance: {
             start: startAnchor.distance,
@@ -1639,12 +1678,12 @@ export class GapRouter {
         return { ok: false, reason: "goal-not-near-network" };
       }
 
-      let search;
-      for (let attempt = 0; ; attempt += 1) {
-        search = this.#search(startAnchor.nodeId, goalAnchor.nodeId);
-        if (search.reached) break;
-        if (attempt >= maxFallbackBridges) break;
-        const backward = this.#reverseReachable(goalAnchor.nodeId);
+      const mappedFirst = preferMapped && (this.#stats.gapConnectors > 0 || this.#stats.projectedDeadEnds > 0);
+      const searchPath = (mappedOnly) => this.#search(startAnchor.nodeId, goalAnchor.nodeId, weight, mappedOnly);
+      let search = searchPath(mappedFirst);
+      if (!search.reached && mappedFirst) search = searchPath(false);
+      for (let attempt = 0; !search.reached && attempt < maxFallbackBridges; attempt += 1) {
+        const backward = this.#reverseReachable(goalAnchor.nodeId, weight);
         if (!this.#addFallbackBridge(
           search.scores,
           backward,
@@ -1652,8 +1691,9 @@ export class GapRouter {
         )) {
           break;
         }
+        search = searchPath(false);
       }
-      if (!search?.reached) return { ok: false, reason: "no-route" };
+      if (!search.reached) return { ok: false, reason: "no-route" };
 
       const path = this.#reconstruct(
         startAnchor.nodeId,
@@ -1680,9 +1720,13 @@ export class GapRouter {
           }
         }
       }
+      const distanceBreakdown = { network: 0, access: 0, unmapped: 0 };
       let routeDistance = 0;
       let routeCost = 0;
       for (const leg of legs) {
+        if (leg.kind === "network") distanceBreakdown.network += leg.length;
+        else if (leg.reason === "anchor-snap") distanceBreakdown.access += leg.length;
+        else distanceBreakdown.unmapped += leg.length;
         routeDistance += leg.length;
         routeCost += leg.cost;
         if (!Number.isFinite(routeDistance)) {
@@ -1694,9 +1738,10 @@ export class GapRouter {
       }
       return {
         ok: true,
-        coordinates,
+        coordinates: coordinates.length ? coordinates : [[startPoint.x, startPoint.y]],
         legs,
         distance: routeDistance,
+        distanceBreakdown,
         cost: routeCost,
         snapDistance: {
           start: startAnchor.distance,

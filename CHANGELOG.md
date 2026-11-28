@@ -8,6 +8,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Fastest and shortest route preferences, a mapped-first search option and
+  separate distance totals for network travel, endpoint access and inferred links.
+- Segment and endpoint layers for routing across grade-separated networks.
+- Junction-only turn instructions and shared access to coincident projections
+  on one-way segments.
+
 - Benchmark comparisons accept `--fail-on-output-change`, allowing CI to reject
   semantic output drift while keeping timing deltas descriptive.
 - Documentation now states the router's planar coordinate and unit contract,

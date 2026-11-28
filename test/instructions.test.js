@@ -142,3 +142,16 @@ test("validates instruction collections and option ranges", () => {
     assert.throws(() => buildInstructions([], options), message);
   }
 });
+
+test("junction guidance ignores bends and measures turns across short repairs", () => {
+  const route = [
+    leg([[0, 0], [0, 10], [10, 10]], { segmentId: "main", length: 20 }),
+    leg([[10, 10], [10, 11]], { kind: "gap", length: 1 }),
+    leg([[10, 11], [10, 20]], { segmentId: "side", length: 9 }),
+  ];
+  const steps = buildInstructions(route, { turnsAtJunctionsOnly: true });
+  assert.deepEqual(steps.map(step => step.kind), ["depart", "turn", "arrive"]);
+  assert.deepEqual([steps[1].modifier, steps[1].at], ["left", { x: 10, y: 11 }]);
+  assert.equal(steps[0].distance, 21);
+  assert.throws(() => buildInstructions([], { turnsAtJunctionsOnly: 1 }), /boolean/);
+});

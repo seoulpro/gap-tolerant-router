@@ -1,5 +1,6 @@
 const DEFAULTS = Object.freeze({
   turnThresholdDegrees: 25,
+  turnsAtJunctionsOnly: false,
   slightTurnMaxDegrees: 45,
   sharpTurnMinDegrees: 120,
   uTurnMinDegrees: 160,
@@ -42,6 +43,9 @@ const normalizeOptions = (overrides) => {
     }
   }
   const options = { ...DEFAULTS, ...overrides };
+  if (typeof options.turnsAtJunctionsOnly !== "boolean") {
+    throw new TypeError("turnsAtJunctionsOnly must be a boolean");
+  }
   for (const name of [
     "turnThresholdDegrees",
     "slightTurnMaxDegrees",
@@ -114,6 +118,7 @@ export const buildInstructions = (legs, overrides = {}) => {
       const measuredSpan = distance(from, to);
       if (measuredSpan <= 0) continue;
       spans.push({
+        leg,
         from,
         to,
         distance: measuredSpan / measured * leg.length,
@@ -161,6 +166,7 @@ export const buildInstructions = (legs, overrides = {}) => {
     at: { x: first.from[0], y: first.from[1] },
     angle: 0,
   });
+  let lastNetworkSpan;
   let previousSpan = first;
   let previousBearing = bearing(first.from, first.to);
 
@@ -190,8 +196,14 @@ export const buildInstructions = (legs, overrides = {}) => {
           at: { x: span.from[0], y: span.from[1] },
           angle: 0,
         });
-      } else if (!span.gap) {
-        const angle = bearingDelta(previousBearing, nextBearing);
+      } else if (!span.gap && (!options.turnsAtJunctionsOnly || (
+        span.leg.kind === "network" && lastNetworkSpan && lastNetworkSpan.leg !== span.leg
+        && (span.leg.segmentId === undefined || span.leg.segmentId !== lastNetworkSpan.leg.segmentId)
+      ))) {
+        const incoming = options.turnsAtJunctionsOnly
+          ? bearing(lastNetworkSpan.from, lastNetworkSpan.to)
+          : previousBearing;
+        const angle = bearingDelta(incoming, nextBearing);
         const turn = modifier(angle, options);
         if (turn) {
           current = add({
@@ -210,6 +222,8 @@ export const buildInstructions = (legs, overrides = {}) => {
     }
     current.distance += span.distance;
     current.cost += span.cost;
+    if (span.leg.kind === "network") lastNetworkSpan = span;
+    else if (span.gap) lastNetworkSpan = undefined;
     previousSpan = span;
   }
 

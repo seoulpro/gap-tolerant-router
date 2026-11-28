@@ -7,6 +7,10 @@ export interface Point {
   y: number;
 }
 
+export interface RoutePoint extends Point {
+  layer?: number;
+}
+
 export interface RouterNode extends Point {
   id: NodeId;
 }
@@ -19,6 +23,7 @@ export interface Segment<Metadata = unknown> {
   length?: number;
   speed?: number;
   oneWay?: boolean;
+  layer?: number;
   metadata?: Metadata;
 }
 
@@ -71,6 +76,8 @@ export interface RouterInput<Metadata = unknown> {
 }
 
 export interface RouteOptions {
+  preference?: "fastest" | "shortest";
+  preferMapped?: boolean;
   anchorCandidateCount?: number;
   maxFallbackBridgeDistance?: number;
   maxFallbackBridges?: number;
@@ -106,6 +113,7 @@ export interface RouteSuccess<Metadata = unknown> {
   legs: RouteLeg<Metadata>[];
   distance: number;
   cost: number;
+  distanceBreakdown: { network: number; access: number; unmapped: number };
   snapDistance: {
     start: number;
     goal: number;
@@ -135,6 +143,7 @@ export interface Projection {
 }
 
 export interface InstructionOptions {
+  turnsAtJunctionsOnly?: boolean;
   turnThresholdDegrees?: number;
   slightTurnMaxDegrees?: number;
   sharpTurnMinDegrees?: number;
@@ -172,8 +181,8 @@ export interface RouteInstruction<Metadata = unknown> {
 export class GapRouter<Metadata = unknown> {
   constructor(input: RouterInput<Metadata>);
   route(
-    start: Point,
-    goal: Point,
+    start: RoutePoint,
+    goal: RoutePoint,
     options?: RouteOptions,
   ): RouteResult<Metadata>;
 }
